@@ -14,9 +14,36 @@ A clean, responsive, beginner-friendly MERN-stack web application designed for u
   - Automated Testing for Trip Creation & Editing (`npm --prefix server run test:trip`, `npm --prefix server run test:trip-edit`) ✅
 
 - **Heer Shah — Module 2**
-  - Participant Management & Trip Invitations ✅
-  - Add & Remove Participants with Persistence in MongoDB ✅
-  - Expense Creation, Editing, and Deletion ✅
+  - **Part 1: Participant Management & Trip Invitations** ✅
+    - Unique 6-character Trip Invite Codes & 1-Click Copy
+    - Shareable Join Links & Direct Join Flow (`/join/:code`)
+    - Automated Testing for Invitations (`npm --prefix server run test:participant`)
+  - **Part 2: Add & Remove Participants with Persistence in MongoDB** ✅
+    - Participant Directory with Roles (Organizer / Member) & Status (Confirmed / Invited)
+    - Add Participants directly with validation (duplicate detection, email format validation, required fields)
+    - Remove Participants with MongoDB persistence (`trip.participants.pull`) and sole-organizer integrity checks
+    - Update/Toggle Participant Roles (Organizer <-> Member) with database persistence
+    - Query Participants directly (`GET /api/trips/:id/participants`) with role breakdowns
+    - Automated Testing for Participant Persistence (`npm --prefix server run test:participant-persistence`)
+  - **Part 3: Expense Creation, Editing, and Deletion** ✅
+    - Expense Subdocument Schema with MongoDB Persistence (`trip.expenses`)
+    - Create Expenses with Category Badges (`Food`, `Transport`, `Accommodation`, `Activities`, `Shopping`, `Other`)
+    - Associate Expenses with Trip Participants (`paidBy` / `paidByName`)
+    - Edit Expense metadata, category, amount, date, and notes with real-time database updates
+    - Delete Expenses with subdocument pull (`trip.expenses.pull`) and database synchronization
+    - Real-time Expense Search and Category Filter controls in Trip Details
+    - Automated Testing for Expense Operations (`npm --prefix server run test:expense`)
+  - **Part 4: Expense Splitting & Settlement Calculations** ✅
+    - Flexible Expense Splits: Equal (all or selected participants), Exact Amounts (`₹`), and Percentages (`%`)
+    - Real-time Participant Balance Ledger (Total Paid, Total Share, Settlements, and Net Balance)
+    - Minimum-Transaction Settlement Plan ("Who Owes Whom" greedy debt simplification)
+    - Record & Delete Settlement Payments (`Cash`, `UPI`, `Bank Transfer`, `Card`, `Other`) with MongoDB persistence
+  - **Part 5: Budget Summaries & Expense Reports** ✅
+    - Configurable Trip Budget (`totalLimit`) and Optional Per-Category Spending Limits
+    - Live Budget Health Indicators (`On Track`, `Near Limit`, `Over Budget`), Per-Person & Daily Averages
+    - Category Spending Breakdown & Daily Expenditure Timeline
+    - Exportable CSV Expense Reports & Printable / PDF Full Report View
+    - Automated Testing for Splits, Settlements, Budgets & Reports (`npm --prefix server run test:splits-reports`)
 ---
 
 ## 🛠️ Tech Stack
@@ -58,6 +85,7 @@ TripMate/
 │   ├── test-participants-invitations.js # Participant & Invitation verification test (Module 2 - Part 1)
 │   ├── test-participant-persistence.js  # Add & Remove Participant Persistence verification test (Module 2 - Part 2)
 │   ├── test-expense-management.js       # Expense CRUD & Persistence verification test (Module 2 - Part 3)
+│   ├── test-splits-settlements-reports.js # Splits, Settlements, Budget & Reports test (Module 2 - Part 4 & 5)
 │   ├── .env.example             # Configuration template
 │   └── package.json
 ├── .gitignore
@@ -150,6 +178,9 @@ npm --prefix server run test:itinerary
 
 # 7. Test Expense Creation, Editing & Deletion (Module 2 - Part 3 - Heer Shah)
 npm --prefix server run test:expense
+
+# 8. Test Expense Splitting, Settlements, Budget & Reports (Module 2 - Part 4 & 5 - Heer Shah)
+npm --prefix server run test:splits-reports
 ```
 
 Build frontend for production:
@@ -197,6 +228,14 @@ npm run build:client
 | Method | Endpoint | Description | Status |
 |---|---|---|---|
 | `GET` | `/api/trips/:id/expenses` | Retrieve all expenses for a trip with total calculation | Active |
-| `POST` | `/api/trips/:id/expenses` | Create a new trip expense with category and payer reference | Active |
-| `PUT` | `/api/trips/:id/expenses/:expenseId` | Update an existing expense details, amount, or notes | Active |
+| `POST` | `/api/trips/:id/expenses` | Create a new trip expense with category, payer, and split rules | Active |
+| `PUT` | `/api/trips/:id/expenses/:expenseId` | Update an existing expense details, amount, splits, or notes | Active |
 | `DELETE` | `/api/trips/:id/expenses/:expenseId` | Delete an expense with MongoDB subdocument persistence | Active |
+
+### 📊 Expense Splitting, Settlements, Budgets & Reports (Module 2 — Heer Shah)
+| Method | Endpoint | Description | Status |
+|---|---|---|---|
+| `GET` | `/api/trips/:id/expenses/summary` | Retrieve participant balances, minimum settlements, budget status, and reports | Active |
+| `PUT` | `/api/trips/:id/budget` | Configure trip budget limit and optional per-category limits | Active |
+| `POST` | `/api/trips/:id/settlements` | Record a settlement payment between participants with MongoDB persistence | Active |
+| `DELETE` | `/api/trips/:id/settlements/:settlementId` | Remove a recorded settlement entry from MongoDB | Active |

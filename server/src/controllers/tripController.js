@@ -1,5 +1,10 @@
 import mongoose from 'mongoose';
 import Trip, { generateInviteCode } from '../models/Trip.js';
+import {
+  EXPENSE_CATEGORIES,
+  buildAndValidateSplits,
+  calculateTripFinancials,
+} from '../utils/expenseCalculator.js';
 
 /**
  * Normalizes a Date or date string to a clean YYYY-MM-DD string for timezone-safe calendar comparison.
@@ -1213,7 +1218,7 @@ export const addExpense = async (req, res, next) => {
       });
     }
 
-    const { title, amount, category, date, paidBy, paidByName, notes } = req.body;
+    const { title, amount, category, date, paidBy, paidByName, notes, splitType, splits } = req.body;
 
     if (!title || !title.trim()) {
       return res.status(400).json({
@@ -1230,7 +1235,9 @@ export const addExpense = async (req, res, next) => {
       });
     }
 
-    const validCategories = ['Food', 'Transport', 'Accommodation', 'Activities', 'Shopping', 'Other'];
+    const roundedAmount = Math.round(parsedAmount * 100) / 100;
+
+    const validCategories = EXPENSE_CATEGORIES;
     let expenseCategory = 'Other';
     if (category && typeof category === 'string') {
       const match = validCategories.find((c) => c.toLowerCase() === category.trim().toLowerCase());
@@ -1264,6 +1271,21 @@ export const addExpense = async (req, res, next) => {
       });
     }
 
+    // Build and validate splits (Module 2 - Part 4)
+    const splitResult = buildAndValidateSplits({
+      amount: roundedAmount,
+      splitType: splitType || 'equal',
+      rawSplits: splits || [],
+      participants: trip.participants || [],
+    });
+
+    if (splitResult.error) {
+      return res.status(400).json({
+        success: false,
+        message: splitResult.error,
+      });
+    }
+
     // Resolve payer
     let resolvedPaidBy = null;
     let resolvedPaidByName = '';
@@ -1290,11 +1312,13 @@ export const addExpense = async (req, res, next) => {
 
     const newExpense = {
       title: title.trim(),
-      amount: Math.round(parsedAmount * 100) / 100,
+      amount: roundedAmount,
       category: expenseCategory,
       date: expenseDate,
       paidBy: resolvedPaidBy,
       paidByName: resolvedPaidByName,
+      splitType: splitResult.splitType,
+      splits: splitResult.splits,
       notes: notes ? notes.trim() : '',
     };
 
@@ -1360,7 +1384,10 @@ export const updateExpense = async (req, res, next) => {
       });
     }
 
-    const { title, amount, category, date, paidBy, paidByName, notes } = req.body;
+    const { title, amount, category, date, paidBy, paidByName, notes, splitType, splits } = req.body;
+
+    const amountChanged = amount !== undefined;
+    let nextAmount = expense.amount;
 
     if (title !== undefined) {
       if (!title || !title.trim()) {
@@ -1380,11 +1407,12 @@ export const updateExpense = async (req, res, next) => {
           message: 'Expense amount must be a positive number greater than zero',
         });
       }
-      expense.amount = Math.round(parsedAmount * 100) / 100;
+      nextAmount = Math.round(parsedAmount * 100) / 100;
+      expense.amount = nextAmount;
     }
 
     if (category !== undefined) {
-      const validCategories = ['Food', 'Transport', 'Accommodation', 'Activities', 'Shopping', 'Other'];
+      const validCategories = EXPENSE_CATEGORIES;
       const match = validCategories.find((c) => c.toLowerCase() === String(category).trim().toLowerCase());
       if (match) {
         expense.category = match;
@@ -1425,6 +1453,46 @@ export const updateExpense = async (req, res, next) => {
 
     if (notes !== undefined) {
       expense.notes = notes ? String(notes).trim() : '';
+    }
+
+    // Handle split updates or recalculate existing splits if amount changed
+    if (splitType !== undefined || splits !== undefined) {
+      const splitResult = buildAndValidateSplits({
+        amount: nextAmount,
+        splitType: splitType !== undefined ? splitType : expense.splitType || 'equal',
+        rawSplits: splits !== undefined ? splits : expense.splits || [],
+        participants: trip.participants || [],
+      });
+
+      if (splitResult.error) {
+        return res.status(400).json({
+          success: false,
+          message: splitResult.error,
+        });
+      }
+
+      expense.splitType = splitResult.splitType;
+      expense.splits = splitResult.splits;
+    } else if (amountChanged && Array.isArray(expense.splits) && expense.splits.length > 0) {
+      if (expense.splitType === 'exact') {
+        return res.status(400).json({
+          success: false,
+          message: 'Please provide updated exact split amounts to match the new expense amount',
+        });
+      }
+      const recalculated = buildAndValidateSplits({
+        amount: nextAmount,
+        splitType: expense.splitType || 'equal',
+        rawSplits: expense.splits,
+        participants: trip.participants || [],
+      });
+      if (recalculated.error) {
+        return res.status(400).json({
+          success: false,
+          message: recalculated.error,
+        });
+      }
+      expense.splits = recalculated.splits;
     }
 
     await trip.save();
@@ -1494,6 +1562,331 @@ export const deleteExpense = async (req, res, next) => {
       success: true,
       message: `Expense "${deletedTitle}" deleted successfully`,
       deletedExpenseId: expenseId,
+      trip,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * ============================================================================
+ * Expense Splitting, Settlements, Budget Summaries & Reports (Module 2 - Part 4 & 5 - Heer Shah)
+ * ============================================================================
+ */
+
+/**
+ * @desc    Get complete expense splits, participant balances, settlement plan, budget summary, and report data
+ * @route   GET /api/trips/:id/expenses/summary
+ * @access  Public
+ */
+export const getExpenseSummary = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid trip ID format',
+      });
+    }
+
+    const trip = await Trip.findById(id);
+    if (!trip) {
+      return res.status(404).json({
+        success: false,
+        message: 'Trip not found',
+      });
+    }
+
+    const summary = calculateTripFinancials(trip);
+
+    return res.status(200).json({
+      success: true,
+      tripId: trip._id,
+      tripName: trip.name,
+      destination: trip.destination,
+      startDate: trip.startDate,
+      endDate: trip.endDate,
+      ...summary,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * @desc    Update trip budget limit and optional per-category limits with MongoDB persistence
+ * @route   PUT /api/trips/:id/budget
+ * @access  Public
+ */
+export const updateTripBudget = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid trip ID format',
+      });
+    }
+
+    const trip = await Trip.findById(id);
+    if (!trip) {
+      return res.status(404).json({
+        success: false,
+        message: 'Trip not found',
+      });
+    }
+
+    const { totalLimit, currency, categoryLimits } = req.body;
+
+    if (totalLimit !== undefined) {
+      const parsedTotal = Number(totalLimit);
+      if (isNaN(parsedTotal) || parsedTotal < 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Total budget limit must be a valid non-negative number',
+        });
+      }
+      trip.budget = trip.budget || {};
+      trip.budget.totalLimit = Math.round(parsedTotal * 100) / 100;
+    }
+
+    if (currency !== undefined && typeof currency === 'string' && currency.trim()) {
+      trip.budget = trip.budget || {};
+      trip.budget.currency = currency.trim().toUpperCase();
+    }
+
+    if (categoryLimits !== undefined && typeof categoryLimits === 'object' && categoryLimits !== null) {
+      trip.budget = trip.budget || {};
+      trip.budget.categoryLimits = trip.budget.categoryLimits || {};
+      for (const cat of EXPENSE_CATEGORIES) {
+        if (categoryLimits[cat] !== undefined) {
+          const val = Number(categoryLimits[cat]);
+          if (isNaN(val) || val < 0) {
+            return res.status(400).json({
+              success: false,
+              message: `Budget limit for ${cat} must be a valid non-negative number`,
+            });
+          }
+          trip.budget.categoryLimits[cat] = Math.round(val * 100) / 100;
+        }
+      }
+    }
+
+    await trip.save();
+    const summary = calculateTripFinancials(trip);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Trip budget updated successfully',
+      budget: trip.budget,
+      summary,
+      trip,
+    });
+  } catch (error) {
+    if (error.name === 'ValidationError') {
+      const messages = Object.values(error.errors).map((val) => val.message);
+      return res.status(400).json({
+        success: false,
+        message: messages.join(', '),
+      });
+    }
+    next(error);
+  }
+};
+
+/**
+ * @desc    Record a settlement payment between participants with MongoDB persistence
+ * @route   POST /api/trips/:id/settlements
+ * @access  Public
+ */
+export const recordSettlement = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid trip ID format',
+      });
+    }
+
+    const { fromParticipantId, fromName, toParticipantId, toName, amount, method, note, settledAt } = req.body;
+
+    const parsedAmount = Number(amount);
+    if (isNaN(parsedAmount) || parsedAmount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Settlement amount must be greater than zero',
+      });
+    }
+
+    const validMethods = ['Cash', 'UPI', 'Bank Transfer', 'Card', 'Other'];
+    let resolvedMethod = 'UPI';
+    if (method && typeof method === 'string') {
+      const matched = validMethods.find((m) => m.toLowerCase() === method.trim().toLowerCase());
+      if (!matched) {
+        return res.status(400).json({
+          success: false,
+          message: `Payment method must be one of: ${validMethods.join(', ')}`,
+        });
+      }
+      resolvedMethod = matched;
+    }
+
+    let resolvedDate = new Date();
+    if (settledAt) {
+      const d = new Date(settledAt);
+      if (isNaN(d.getTime())) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid settlement date format',
+        });
+      }
+      resolvedDate = d;
+    }
+
+    const trip = await Trip.findById(id);
+    if (!trip) {
+      return res.status(404).json({
+        success: false,
+        message: 'Trip not found',
+      });
+    }
+
+    const resolvePerson = (pId, pName) => {
+      if (pId && mongoose.Types.ObjectId.isValid(pId)) {
+        const matched = trip.participants.id(pId);
+        if (matched) {
+          return { participantId: matched._id, name: matched.name };
+        }
+      }
+      if (pName && typeof pName === 'string' && pName.trim()) {
+        const byName = trip.participants.find(
+          (p) => p.name.trim().toLowerCase() === pName.trim().toLowerCase()
+        );
+        if (byName) {
+          return { participantId: byName._id, name: byName.name };
+        }
+        return { participantId: null, name: pName.trim() };
+      }
+      return { participantId: null, name: '' };
+    };
+
+    const payer = resolvePerson(fromParticipantId, fromName);
+    const recipient = resolvePerson(toParticipantId, toName);
+
+    if (!payer.name) {
+      return res.status(400).json({
+        success: false,
+        message: 'Settlement payer (from) is required',
+      });
+    }
+
+    if (!recipient.name) {
+      return res.status(400).json({
+        success: false,
+        message: 'Settlement recipient (to) is required',
+      });
+    }
+
+    const sameId =
+      payer.participantId &&
+      recipient.participantId &&
+      String(payer.participantId) === String(recipient.participantId);
+    const sameName = payer.name.toLowerCase() === recipient.name.toLowerCase();
+
+    if (sameId || sameName) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payer and recipient cannot be the same participant',
+      });
+    }
+
+    trip.settlements.push({
+      fromParticipantId: payer.participantId,
+      fromName: payer.name,
+      toParticipantId: recipient.participantId,
+      toName: recipient.name,
+      amount: Math.round(parsedAmount * 100) / 100,
+      method: resolvedMethod,
+      note: note ? String(note).trim() : '',
+      settledAt: resolvedDate,
+    });
+
+    await trip.save();
+    const savedSettlement = trip.settlements[trip.settlements.length - 1];
+    const summary = calculateTripFinancials(trip);
+
+    return res.status(201).json({
+      success: true,
+      message: `Settlement of ₹${savedSettlement.amount.toFixed(2)} from ${payer.name} to ${recipient.name} recorded`,
+      settlement: savedSettlement,
+      summary,
+      trip,
+    });
+  } catch (error) {
+    if (error.name === 'ValidationError') {
+      const messages = Object.values(error.errors).map((val) => val.message);
+      return res.status(400).json({
+        success: false,
+        message: messages.join(', '),
+      });
+    }
+    next(error);
+  }
+};
+
+/**
+ * @desc    Delete a recorded settlement from a trip
+ * @route   DELETE /api/trips/:id/settlements/:settlementId
+ * @access  Public
+ */
+export const deleteSettlement = async (req, res, next) => {
+  try {
+    const { id, settlementId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid trip ID format',
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(settlementId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid settlement ID format',
+      });
+    }
+
+    const trip = await Trip.findById(id);
+    if (!trip) {
+      return res.status(404).json({
+        success: false,
+        message: 'Trip not found',
+      });
+    }
+
+    const existing = trip.settlements.id(settlementId);
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: 'Settlement record not found in this trip',
+      });
+    }
+
+    trip.settlements.pull(settlementId);
+    await trip.save();
+    const summary = calculateTripFinancials(trip);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Settlement record removed successfully',
+      deletedSettlementId: settlementId,
+      summary,
       trip,
     });
   } catch (error) {

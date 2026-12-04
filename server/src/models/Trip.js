@@ -59,6 +59,31 @@ const activitySchema = new mongoose.Schema({
   },
 });
 
+const expenseSplitSchema = new mongoose.Schema(
+  {
+    participantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    participantName: {
+      type: String,
+      required: [true, 'Split participant name is required'],
+      trim: true,
+    },
+    amount: {
+      type: Number,
+      required: [true, 'Split amount is required'],
+      min: [0, 'Split amount cannot be negative'],
+    },
+    percentage: {
+      type: Number,
+      default: null,
+      min: [0, 'Split percentage cannot be negative'],
+    },
+  },
+  { _id: false }
+);
+
 const expenseSchema = new mongoose.Schema({
   title: {
     type: String,
@@ -90,12 +115,61 @@ const expenseSchema = new mongoose.Schema({
     trim: true,
     default: '',
   },
+  splitType: {
+    type: String,
+    enum: ['equal', 'exact', 'percentage'],
+    default: 'equal',
+  },
+  splits: {
+    type: [expenseSplitSchema],
+    default: [],
+  },
   notes: {
     type: String,
     trim: true,
     default: '',
   },
   createdAt: {
+    type: Date,
+    default: Date.now,
+  },
+});
+
+const settlementSchema = new mongoose.Schema({
+  fromParticipantId: {
+    type: mongoose.Schema.Types.ObjectId,
+    default: null,
+  },
+  fromName: {
+    type: String,
+    required: [true, 'Payer name is required for settlement'],
+    trim: true,
+  },
+  toParticipantId: {
+    type: mongoose.Schema.Types.ObjectId,
+    default: null,
+  },
+  toName: {
+    type: String,
+    required: [true, 'Recipient name is required for settlement'],
+    trim: true,
+  },
+  amount: {
+    type: Number,
+    required: [true, 'Settlement amount is required'],
+    min: [0.01, 'Settlement amount must be greater than zero'],
+  },
+  method: {
+    type: String,
+    enum: ['Cash', 'UPI', 'Bank Transfer', 'Card', 'Other'],
+    default: 'UPI',
+  },
+  note: {
+    type: String,
+    trim: true,
+    default: '',
+  },
+  settledAt: {
     type: Date,
     default: Date.now,
   },
@@ -144,9 +218,31 @@ const tripSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    budget: {
+      totalLimit: {
+        type: Number,
+        default: 0,
+        min: [0, 'Budget limit cannot be negative'],
+      },
+      currency: {
+        type: String,
+        default: 'INR',
+        trim: true,
+        uppercase: true,
+      },
+      categoryLimits: {
+        Food: { type: Number, default: 0, min: 0 },
+        Transport: { type: Number, default: 0, min: 0 },
+        Accommodation: { type: Number, default: 0, min: 0 },
+        Activities: { type: Number, default: 0, min: 0 },
+        Shopping: { type: Number, default: 0, min: 0 },
+        Other: { type: Number, default: 0, min: 0 },
+      },
+    },
     participants: [participantSchema],
     itinerary: [activitySchema],
     expenses: [expenseSchema],
+    settlements: [settlementSchema],
   },
   {
     timestamps: true,

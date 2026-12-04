@@ -15,7 +15,10 @@ import {
   addExpense,
   updateExpense,
   deleteExpense,
+  getExpenseSummary,
 } from '../services/tripService';
+import ExpenseSplitsAndSettlements from '../components/ExpenseSplitsAndSettlements';
+import BudgetAndReportsSection from '../components/BudgetAndReportsSection';
 import {
   ArrowLeft,
   Users,
@@ -53,6 +56,7 @@ export default function TripDetailsPage() {
 
   // Core Data
   const [trip, setTrip] = useState(null);
+  const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -108,6 +112,8 @@ export default function TripDetailsPage() {
     date: '',
     paidBy: '',
     paidByName: '',
+    splitType: 'equal',
+    splits: [],
     notes: '',
   });
   const [expenseFieldErrors, setExpenseFieldErrors] = useState({});
@@ -131,13 +137,26 @@ export default function TripDetailsPage() {
   });
   const [isInviting, setIsInviting] = useState(false);
 
-  // Load trip data
+  // Load trip data & financial summary
+  const refreshSummary = async () => {
+    try {
+      const sumRes = await getExpenseSummary(tripId);
+      setSummary(sumRes);
+    } catch {
+      // Non-blocking fallback
+    }
+  };
+
   const loadTripData = async () => {
     setLoading(true);
     setError('');
     try {
-      const res = await getTripById(tripId);
+      const [res, sumRes] = await Promise.all([
+        getTripById(tripId),
+        getExpenseSummary(tripId).catch(() => null),
+      ]);
       setTrip(res.trip);
+      if (sumRes) setSummary(sumRes);
     } catch (err) {
       setError(err.message || 'Failed to load trip details');
     } finally {
@@ -497,6 +516,46 @@ export default function TripDetailsPage() {
     }).sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
   }, [expenses, expenseCategoryFilter, expenseSearch]);
 
+  const buildInitialSplitsState = (existingExpense = null) => {
+    const tripParticipants = trip?.participants || [];
+    const existingSplits = existingExpense?.splits || [];
+    const splitType = existingExpense?.splitType || 'equal';
+    const total = Number(existingExpense?.amount) || 0;
+
+    return tripParticipants.map((p) => {
+      const matched = existingSplits.find(
+        (s) =>
+          (s.participantId && String(s.participantId) === String(p._id)) ||
+          (s.participantName && s.participantName.toLowerCase() === p.name.toLowerCase())
+      );
+
+      if (existingSplits.length === 0) {
+        const equalShare = tripParticipants.length > 0 ? (total / tripParticipants.length).toFixed(2) : '';
+        const equalPct = tripParticipants.length > 0 ? (100 / tripParticipants.length).toFixed(2) : '';
+        return {
+          participantId: String(p._id),
+          participantName: p.name,
+          selected: true,
+          amount: total > 0 ? equalShare : '',
+          percentage: equalPct,
+        };
+      }
+
+      return {
+        participantId: String(p._id),
+        participantName: p.name,
+        selected: Boolean(matched),
+        amount: matched ? String(matched.amount ?? '') : '0',
+        percentage:
+          matched && matched.percentage !== null && matched.percentage !== undefined
+            ? String(matched.percentage)
+            : matched && total > 0
+            ? String(Math.round((Number(matched.amount) / total) * 10000) / 100)
+            : '0',
+      };
+    });
+  };
+
   const handleOpenAddExpenseModal = () => {
     setEditingExpense(null);
     const defaultPayer = trip?.participants?.find((p) => p.role === 'organizer') || trip?.participants?.[0];
@@ -507,6 +566,8 @@ export default function TripDetailsPage() {
       date: toDateInputValue(new Date()),
       paidBy: defaultPayer ? String(defaultPayer._id) : 'custom',
       paidByName: defaultPayer ? defaultPayer.name : '',
+      splitType: 'equal',
+      splits: buildInitialSplitsState(null),
       notes: '',
     });
     setExpenseFieldErrors({});
@@ -523,6 +584,8 @@ export default function TripDetailsPage() {
       date: toDateInputValue(expense.date),
       paidBy: expense.paidBy ? String(expense.paidBy) : 'custom',
       paidByName: expense.paidByName || '',
+      splitType: expense.splitType || 'equal',
+      splits: buildInitialSplitsState(expense),
       notes: expense.notes || '',
     });
     setExpenseFieldErrors({});
@@ -545,6 +608,26 @@ export default function TripDetailsPage() {
     if (expenseForm.paidBy === 'custom' && !expenseForm.paidByName.trim()) {
       errors.paidByName = 'Payer name is required';
     }
+
+    if (trip?.participants?.length > 0 && expenseForm.splits.length > 0) {
+      if (expenseForm.splitType === 'equal') {
+        const selectedCount = expenseForm.splits.filter((s) => s.selected).length;
+        if (selectedCount === 0) {
+          errors.splits = 'Select at least one participant to split the expense';
+        }
+      } else if (expenseForm.splitType === 'exact') {
+        const sum = expenseForm.splits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
+        if (parsedAmount > 0 && Math.abs(sum - parsedAmount) > 0.02) {
+          errors.splits = `Exact amounts (₹${sum.toFixed(2)}) must equal ₹${parsedAmount.toFixed(2)}`;
+        }
+      } else if (expenseForm.splitType === 'percentage') {
+        const pctSum = expenseForm.splits.reduce((acc, s) => acc + (Number(s.percentage) || 0), 0);
+        if (Math.abs(pctSum - 100) > 0.1) {
+          errors.splits = `Percentages (${pctSum.toFixed(1)}%) must add up to 100%`;
+        }
+      }
+    }
+
     setExpenseFieldErrors(errors);
     return Object.keys(errors).length === 0;
   };
@@ -570,6 +653,34 @@ export default function TripDetailsPage() {
         }
       }
 
+      let preparedSplits = [];
+      if (trip?.participants?.length > 0 && expenseForm.splits.length > 0) {
+        if (expenseForm.splitType === 'equal') {
+          const selected = expenseForm.splits.filter((s) => s.selected);
+          // If all participants are selected, send empty array so equal-all stays dynamic, or send explicit subset
+          if (selected.length < trip.participants.length) {
+            preparedSplits = selected.map((s) => ({
+              participantId: s.participantId,
+              participantName: s.participantName,
+            }));
+          }
+        } else if (expenseForm.splitType === 'exact') {
+          preparedSplits = expenseForm.splits
+            .filter((s) => (Number(s.amount) || 0) >= 0)
+            .map((s) => ({
+              participantId: s.participantId,
+              participantName: s.participantName,
+              amount: Number(s.amount) || 0,
+            }));
+        } else if (expenseForm.splitType === 'percentage') {
+          preparedSplits = expenseForm.splits.map((s) => ({
+            participantId: s.participantId,
+            participantName: s.participantName,
+            percentage: Number(s.percentage) || 0,
+          }));
+        }
+      }
+
       const payload = {
         title: expenseForm.title.trim(),
         amount: Number(expenseForm.amount),
@@ -577,6 +688,8 @@ export default function TripDetailsPage() {
         date: expenseForm.date,
         paidBy: resolvedPaidBy,
         paidByName: resolvedPaidByName || 'Trip Member',
+        splitType: expenseForm.splitType || 'equal',
+        splits: preparedSplits,
         notes: expenseForm.notes.trim(),
       };
 
@@ -590,6 +703,7 @@ export default function TripDetailsPage() {
         setOperationSuccess(`Expense "${payload.title}" added successfully.`);
       }
 
+      await refreshSummary();
       setShowExpenseModal(false);
       setTimeout(() => setOperationSuccess(''), 3000);
     } catch (err) {
@@ -607,6 +721,7 @@ export default function TripDetailsPage() {
       const res = await deleteExpense(tripId, expenseToDelete._id);
       setTrip(res.trip);
       setExpenseToDelete(null);
+      await refreshSummary();
       setOperationSuccess('Expense deleted successfully.');
       setTimeout(() => setOperationSuccess(''), 3000);
     } catch (err) {
@@ -633,6 +748,7 @@ export default function TripDetailsPage() {
       setTrip(res.trip);
       setParticipantForm({ name: '', email: '', role: 'member' });
       setShowAddParticipantModal(false);
+      await refreshSummary();
       setOperationSuccess(`Participant "${res.participant.name}" added successfully.`);
       setTimeout(() => setOperationSuccess(''), 3000);
     } catch (err) {
@@ -688,6 +804,7 @@ export default function TripDetailsPage() {
       const res = await removeParticipant(tripId, participantToDelete._id);
       setTrip(res.trip);
       setParticipantToDelete(null);
+      await refreshSummary();
       setOperationSuccess('Participant removed successfully.');
       setTimeout(() => setOperationSuccess(''), 3000);
     } catch (err) {
@@ -1190,6 +1307,15 @@ export default function TripDetailsPage() {
                             {getCategoryIcon(expense.category)}
                             <span>{expense.category || 'Other'}</span>
                           </span>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                            {expense.splitType === 'exact'
+                              ? 'Exact Split'
+                              : expense.splitType === 'percentage'
+                              ? 'Split by %'
+                              : expense.splits?.length > 0
+                              ? `Equal Split (${expense.splits.length})`
+                              : 'Equal Split'}
+                          </span>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -1245,6 +1371,40 @@ export default function TripDetailsPage() {
           )}
         </div>
       </div>
+
+      {/* Expense Splits & Settlement Calculations (Module 2 - Part 4 - Heer Shah) */}
+      <ExpenseSplitsAndSettlements
+        trip={trip}
+        summary={summary}
+        onTripAndSummaryUpdated={(nextTrip, nextSummary) => {
+          if (nextTrip) setTrip(nextTrip);
+          if (nextSummary) setSummary(nextSummary);
+        }}
+        onNotifySuccess={(msg) => {
+          setOperationError('');
+          setOperationSuccess(msg);
+          setTimeout(() => setOperationSuccess(''), 3000);
+        }}
+        onNotifyError={(msg) => {
+          setOperationError(msg);
+          setTimeout(() => setOperationError(''), 4000);
+        }}
+      />
+
+      {/* Budget Summaries & Expense Reports (Module 2 - Part 5 - Heer Shah) */}
+      <BudgetAndReportsSection
+        trip={trip}
+        summary={summary}
+        onTripAndSummaryUpdated={(nextTrip, nextSummary) => {
+          if (nextTrip) setTrip(nextTrip);
+          if (nextSummary) setSummary(nextSummary);
+        }}
+        onNotifySuccess={(msg) => {
+          setOperationError('');
+          setOperationSuccess(msg);
+          setTimeout(() => setOperationSuccess(''), 3000);
+        }}
+      />
 
       {/* Grid: Invitations & Add Participant */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 mb-8">
@@ -2262,6 +2422,150 @@ export default function TripDetailsPage() {
                   />
                   {expenseFieldErrors.paidByName && (
                     <p className="text-[11px] text-red-500 mt-1">{expenseFieldErrors.paidByName}</p>
+                  )}
+                </div>
+              )}
+
+              {/* Split Configuration (Module 2 - Part 4) */}
+              {trip?.participants?.length > 0 && (
+                <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Split Expense Between
+                    </span>
+                    <div className="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-800 p-0.5">
+                      {[
+                        { id: 'equal', label: 'Equal' },
+                        { id: 'exact', label: 'Exact (₹)' },
+                        { id: 'percentage', label: 'Percent (%)' },
+                      ].map((mode) => (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          onClick={() =>
+                            setExpenseForm((prev) => ({
+                              ...prev,
+                              splitType: mode.id,
+                            }))
+                          }
+                          disabled={expenseSubmitting}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                            expenseForm.splitType === mode.id
+                              ? 'bg-white dark:bg-slate-700 text-brand-700 dark:text-white shadow-sm'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          {mode.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+                    {expenseForm.splits.map((s, idx) => {
+                      const totalAmt = Number(expenseForm.amount) || 0;
+                      const selectedCount = expenseForm.splits.filter((x) => x.selected).length;
+                      const equalShare =
+                        s.selected && selectedCount > 0 && totalAmt > 0
+                          ? (totalAmt / selectedCount).toFixed(2)
+                          : '0.00';
+                      const pctAmt =
+                        totalAmt > 0 ? ((totalAmt * (Number(s.percentage) || 0)) / 100).toFixed(2) : '0.00';
+
+                      return (
+                        <div
+                          key={s.participantId}
+                          className="flex items-center justify-between gap-2 text-xs bg-white dark:bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700"
+                        >
+                          {expenseForm.splitType === 'equal' ? (
+                            <label className="flex items-center gap-2 cursor-pointer flex-1">
+                              <input
+                                type="checkbox"
+                                checked={s.selected}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setExpenseForm((prev) => ({
+                                    ...prev,
+                                    splits: prev.splits.map((item, i) =>
+                                      i === idx ? { ...item, selected: checked } : item
+                                    ),
+                                  }));
+                                }}
+                                disabled={expenseSubmitting}
+                                className="rounded text-brand-600 focus:ring-brand-500"
+                              />
+                              <span className="font-medium text-slate-800 dark:text-slate-200">
+                                {s.participantName}
+                              </span>
+                            </label>
+                          ) : (
+                            <span className="font-medium text-slate-800 dark:text-slate-200 flex-1 truncate">
+                              {s.participantName}
+                            </span>
+                          )}
+
+                          {expenseForm.splitType === 'equal' && (
+                            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              ₹{equalShare}
+                            </span>
+                          )}
+
+                          {expenseForm.splitType === 'exact' && (
+                            <div className="flex items-center gap-1">
+                              <span className="text-slate-400 text-[11px]">₹</span>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                value={s.amount}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setExpenseForm((prev) => ({
+                                    ...prev,
+                                    splits: prev.splits.map((item, i) =>
+                                      i === idx ? { ...item, amount: val } : item
+                                    ),
+                                  }));
+                                }}
+                                disabled={expenseSubmitting}
+                                className="w-24 px-2 py-1 text-right text-xs rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                              />
+                            </div>
+                          )}
+
+                          {expenseForm.splitType === 'percentage' && (
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] text-slate-400">₹{pctAmt}</span>
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  max="100"
+                                  value={s.percentage}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setExpenseForm((prev) => ({
+                                      ...prev,
+                                      splits: prev.splits.map((item, i) =>
+                                        i === idx ? { ...item, percentage: val } : item
+                                      ),
+                                    }));
+                                  }}
+                                  disabled={expenseSubmitting}
+                                  className="w-20 px-2 py-1 text-right text-xs rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                                />
+                                <span className="text-slate-400 text-[11px]">%</span>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {expenseFieldErrors.splits && (
+                    <p className="text-[11px] text-red-500 font-medium">{expenseFieldErrors.splits}</p>
                   )}
                 </div>
               )}

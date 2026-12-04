@@ -27,6 +27,7 @@ const DEMO_TRIPS_CONFIG = [
     destination: 'Jaipur',
     startOffset: 7,
     endOffset: 11,
+    budgetLimit: 10000,
     description: 'Explore majestic Amber Fort, royal palaces, ornate architecture, and lively traditional bazaars across the historic Pink City.',
     organizer: {
       name: 'Aarav Sharma',
@@ -91,6 +92,7 @@ const DEMO_TRIPS_CONFIG = [
     destination: 'Goa',
     startOffset: 14,
     endOffset: 18,
+    budgetLimit: 15000,
     description: 'Sun, sand, and coastal relaxation featuring golden sandy shores, vibrant coastal culture, and relaxing sunsets.',
     organizer: {
       name: 'Pooja Mehta',
@@ -155,6 +157,7 @@ const DEMO_TRIPS_CONFIG = [
     destination: 'Manali',
     startOffset: 21,
     endOffset: 26,
+    budgetLimit: 18000,
     description: 'Picturesque valley retreat nestled in the Himalayas known for snow peaks, alpine pine forests, and mountain passes.',
     organizer: {
       name: 'Rohan Verma',
@@ -286,6 +289,10 @@ async function run() {
         endDate,
         description: conf.description,
         isDemo: true,
+        budget: {
+          totalLimit: conf.budgetLimit || 0,
+          currency: 'INR',
+        },
         participants,
         itinerary,
         expenses,

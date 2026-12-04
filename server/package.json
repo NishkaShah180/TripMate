@@ -12,6 +12,7 @@
     "test:participant": "node test-participants-invitations.js",
     "test:participant-persistence": "node test-participant-persistence.js",
     "test:expense": "node test-expense-management.js",
+    "test:splits-reports": "node test-splits-settlements-reports.js",
     "test:trip-edit": "node test-trip-editing.js",
     "test:itinerary": "node test-itinerary-persistence.js",
     "seed:demo": "node seed-demo.js",

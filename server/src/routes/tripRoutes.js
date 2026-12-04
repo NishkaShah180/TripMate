@@ -19,6 +19,10 @@ import {
   addExpense,
   updateExpense,
   deleteExpense,
+  getExpenseSummary,
+  updateTripBudget,
+  recordSettlement,
+  deleteSettlement,
 } from '../controllers/tripController.js';
 
 const router = express.Router();
@@ -51,5 +55,11 @@ router.get('/:id/expenses', getTripExpenses);
 router.post('/:id/expenses', addExpense);
 router.put('/:id/expenses/:expenseId', updateExpense);
 router.delete('/:id/expenses/:expenseId', deleteExpense);
+
+// Expense splitting, settlement calculations & budget reports (Heer Shah - Module 2 - Part 4 & 5)
+router.get('/:id/expenses/summary', getExpenseSummary);
+router.put('/:id/budget', updateTripBudget);
+router.post('/:id/settlements', recordSettlement);
+router.delete('/:id/settlements/:settlementId', deleteSettlement);
 
 export default router;

@@ -256,3 +256,60 @@ export async function deleteExpense(tripId, expenseId) {
   return handleResponse(response);
 }
 
+/**
+ * ============================================================================
+ * Expense Splitting, Settlements & Budget Report Services (Module 2 - Part 4 & 5 - Heer Shah)
+ * ============================================================================
+ */
+
+/**
+ * Fetch computed expense splits, participant balances, suggested settlements,
+ * budget summary, and category/daily reports for a trip
+ * @param {string} tripId
+ */
+export async function getExpenseSummary(tripId) {
+  const response = await fetch(`${API_BASE_URL}/${tripId}/expenses/summary`);
+  return handleResponse(response);
+}
+
+/**
+ * Update trip budget limits
+ * @param {string} tripId
+ * @param {Object} budgetData - { totalLimit, currency, categoryLimits }
+ */
+export async function updateTripBudget(tripId, budgetData) {
+  const response = await fetch(`${API_BASE_URL}/${tripId}/budget`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(budgetData),
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Record a settlement payment between two participants
+ * @param {string} tripId
+ * @param {Object} settlementData - { fromParticipantId, fromName, toParticipantId, toName, amount, method, note, settledAt }
+ */
+export async function recordSettlement(tripId, settlementData) {
+  const response = await fetch(`${API_BASE_URL}/${tripId}/settlements`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settlementData),
+  });
+  return handleResponse(response);
+}
+
+/**
+ * Delete a recorded settlement entry
+ * @param {string} tripId
+ * @param {string} settlementId
+ */
+export async function deleteSettlement(tripId, settlementId) {
+  const response = await fetch(`${API_BASE_URL}/${tripId}/settlements/${settlementId}`, {
+    method: 'DELETE',
+  });
+  return handleResponse(response);
+}
+
+
