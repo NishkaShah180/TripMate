@@ -3,7 +3,8 @@
  * Communicates with the backend using native fetch().
  */
 
-const API_BASE_URL = '/api/trips';
+const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+const API_BASE_URL = `${API_ORIGIN}/api/trips`;
 
 /**
  * Handle API JSON response and errors uniformly

@@ -40,7 +40,8 @@ export default function DashboardPage() {
   const checkBackendHealth = async () => {
     setBackendStatus({ loading: true, connected: false, message: '' });
     try {
-      const res = await fetch('/api/health');
+      const apiOrigin = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+      const res = await fetch(`${apiOrigin}/api/health`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setBackendStatus({
